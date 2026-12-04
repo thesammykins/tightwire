@@ -17,6 +17,14 @@ a version is a point in the source history, and you build it yourself.
 
 ### Fixed
 
+- PC: the network thread now runs under MMCSS "Pro Audio", like the audio
+  output thread. With a game or a Moonlight/Sunshine session running it
+  could wake ~15 ms late every 10–20 s, so audio arrived in clumps and
+  underran the buffer.
+- PC: stalls that recur no longer make the buffer target rise and decay
+  each time (each decay let the next stall underrun and caused trims): a
+  second clump within 30 s holds the target steady. One-off stalls and
+  small jitter relax as before.
 - PC: tray **Quit** now stops the receiver and exits. It used to remove the
   window only, leaving a hidden process that held UDP 4810 and made every
   restart report "Tightwire is already running".

@@ -68,6 +68,12 @@ struct JitterEstimator {
     last_arrival: f64,
     ewma: f64,
     peak: f64,
+    /// The peak does not decay before this arrival time (s).
+    hold_until: f64,
+    /// Arrival time of the last distinct burst, and whether the previous
+    /// packet was part of one.
+    last_burst: f64,
+    bursting: bool,
     primed: bool,
 }
 
@@ -77,6 +83,19 @@ const BASE_LEAK: f64 = 2e-3;
 /// Peak decays with this time constant (s): a burst raises the target at once
 /// and lets it relax only after a few calm seconds.
 const PEAK_DECAY_S: f64 = 8.0;
+/// Stalls that recur (a busy PC wakes the socket thread one scheduler
+/// quantum late every 10–20 s) hold the peak instead of letting it decay:
+/// a decaying peak let each next stall underrun, and the falling target
+/// pushed buffered audio over the trim line, so the drift loop chased a
+/// sawtooth. A burst is a run of packets at least `BURST_MIN_S` and
+/// `BURST_FRACTION` of the peak late; a second one at least
+/// `BURST_GAP_S` after the last and within `PEAK_HOLD_S` holds the peak
+/// for `PEAK_HOLD_S`. A one-off (a single stall, the start-up settle) and
+/// sub-millisecond jitter relax as before (deviation 22).
+const BURST_FRACTION: f64 = 0.5;
+const BURST_MIN_S: f64 = 0.001;
+const PEAK_HOLD_S: f64 = 30.0;
+const BURST_GAP_S: f64 = 1.0;
 /// Added to the SPEC floor (packet + period). Mean depth sits at the target,
 /// but the packet and period sawtooths take it down to target − (P+O)/2, so
 /// at the bare floor a 0.5 ms hiccup the arrival-jitter estimator never saw
@@ -101,6 +120,9 @@ impl JitterEstimator {
             last_arrival: 0.0,
             ewma: 0.0,
             peak: 0.0,
+            hold_until: 0.0,
+            last_burst: f64::NEG_INFINITY,
+            bursting: false,
             primed: false,
         }
     }
@@ -113,6 +135,9 @@ impl JitterEstimator {
                 last_arrival: arrival_s,
                 ewma: 0.0,
                 peak: 0.0,
+                hold_until: arrival_s,
+                last_burst: f64::NEG_INFINITY,
+                bursting: false,
                 primed: true,
             };
             return;
@@ -122,7 +147,19 @@ impl JitterEstimator {
         self.base = (self.base + BASE_LEAK * dt).min(transit);
         let excess = transit - self.base;
         self.ewma += (excess - self.ewma) / 16.0;
-        self.peak = (self.peak * (-dt / PEAK_DECAY_S).exp()).max(excess);
+        let late = excess >= BURST_MIN_S && excess >= BURST_FRACTION * self.peak;
+        let since = arrival_s - self.last_burst;
+        if late && !self.bursting && since >= BURST_GAP_S {
+            if since <= PEAK_HOLD_S {
+                self.hold_until = arrival_s + PEAK_HOLD_S;
+            }
+            self.last_burst = arrival_s;
+        }
+        self.bursting = late;
+        if arrival_s > self.hold_until {
+            self.peak *= (-dt / PEAK_DECAY_S).exp();
+        }
+        self.peak = self.peak.max(excess);
     }
 
     /// Extra buffering (s) needed beyond the floor.

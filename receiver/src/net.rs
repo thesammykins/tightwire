@@ -376,11 +376,23 @@ pub fn spawn(
 #[cfg(windows)]
 fn raise_priority() {
     use windows::Win32::System::Threading::{
-        GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_HIGHEST,
+        AvSetMmThreadCharacteristicsW, GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_HIGHEST,
     };
-    // SAFETY: plain Win32 call on the current thread's pseudo-handle.
-    unsafe {
-        let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
+    // Arrival times are stamped on this thread, and every packet reaches the
+    // jitter buffer through it. THREAD_PRIORITY_HIGHEST in a normal process
+    // still loses the CPU to a game or a stream encoder for a scheduler
+    // quantum (~15 ms): the audio then lands in clumps that underrun the
+    // buffer. MMCSS "Pro Audio", as the WASAPI render thread uses, keeps it
+    // ahead of them.
+    // SAFETY: registers the current thread with MMCSS; the OS releases the
+    // registration when the thread exits.
+    let mmcss = unsafe { AvSetMmThreadCharacteristicsW(windows::core::w!("Pro Audio"), &mut 0) };
+    if let Err(e) = mmcss {
+        crate::twlog!("network thread: MMCSS unavailable ({e}); using high thread priority");
+        // SAFETY: plain Win32 call on the current thread's pseudo-handle.
+        unsafe {
+            let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
+        }
     }
 }
 

@@ -749,10 +749,13 @@ Recorded where the build differs from the text above, with the reason.
    JSON file (`~/Library/Application Support/Tightwire/cli-pairing.json`)
    instead of the Keychain: the app's Keychain item is ACL'd to the app, and a
    CLI reading it would raise a Keychain prompt.
-8. **Real-time threads on macOS (§5).** On macOS the receiver's socket thread
+8. **Real-time threads (§5).** On macOS the receiver's socket thread
    and the file backend's virtual clock run in the Mach time-constraint class.
    With normal priority on a loaded Mac (load average ~8 during development)
-   wake-ups ran 2–5 ms late and showed up as fake network jitter.
+   wake-ups ran 2–5 ms late and showed up as fake network jitter. On Windows
+   the socket thread joins MMCSS "Pro Audio" like the WASAPI thread (after
+   0.2.1; before, THREAD_PRIORITY_HIGHEST): with a game or stream encoder
+   running it woke ~15 ms late every 10–20 s.
 9. **Burst trimming (§5).** Besides the hard cap (`--max-ms`), depth above
    2 × target + 2 ms is faded out, skipped back to the target and faded in.
    After a host stall the sender's backlog arrives as a burst; the drift loop
@@ -813,7 +816,14 @@ Recorded where the build differs from the text above, with the reason.
    the last stall, so an isolated 3 ms stall after a quiet minute can cause
    one underrun (`two_hours_with_a_stall_every_minute…`). The latency test
    recommends a floor when it sees underruns; the estimator was not made
-   slower to relax, which would cost latency all the time.
+   slower to relax, which would cost latency all the time. After 0.2.1 a
+   *recurring* stall is the exception: a second distinct burst (≥ 1 ms and
+   ≥ half the peak, ≥ 1 s after the last) within 30 s holds the peak for 30 s
+   before it decays. A PC busy with a game or a stream encoder delayed the
+   socket thread ~15 ms every 10–20 s; with the 8 s decay each next stall
+   underran and the falling target triggered trims (simulated with 15 ms
+   holds every 13 s: underruns after start-up 14 → 1 in 2 min, drift swings
+   ±900 → ±110 ppm). One-offs and sub-millisecond jitter relax as before.
 24. **Exclusive mode opt-in (§10), 0.2.1.** 0.2.0 defaulted to exclusive
    mode for virtual endpoints by name. In the field one accepted it, then
    delivered 3 ms buffers in bursts at an off-nominal rate (underruns
