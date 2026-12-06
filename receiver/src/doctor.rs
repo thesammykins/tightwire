@@ -147,42 +147,15 @@ pub fn report(config: &Path, usbip: Option<&Path>) -> String {
             );
         }
     }
+    let adapter = outsel::tray_settings_path()
+        .and_then(|p| TraySettings::load(&p).ok())
+        .and_then(|(s, _)| s.adapter);
+    adapter_line(&mut r, adapter.as_ref());
     if cfg!(windows) {
-        match run(
-            Path::new("netsh"),
-            &[
-                "advfirewall",
-                "firewall",
-                "show",
-                "rule",
-                "name=Tightwire (UDP)",
-            ],
-        ) {
-            Ok(o) if o.stdout.contains("Rule Name") => {
-                for l in o.stdout.lines().filter(|l| {
-                    [
-                        "Enabled",
-                        "Direction",
-                        "Profiles",
-                        "LocalPort",
-                        "RemoteIP",
-                        "Action",
-                    ]
-                    .iter()
-                    .any(|k| l.trim_start().starts_with(k))
-                }) {
-                    let _ = writeln!(r, "  firewall {}", l.trim());
-                }
-            }
-            Ok(_) => {
-                let _ = writeln!(
-                    r,
-                    "  firewall: rule \"Tightwire (UDP)\" NOT FOUND — run Install Tightwire.cmd again"
-                );
-            }
-            Err(e) => {
-                let _ = writeln!(r, "  firewall: could not query ({e})");
-            }
+        firewall_rule(&mut r, "Tightwire (UDP)", "run Install Tightwire.cmd again");
+        if let Some(a) = &adapter {
+            let hint = format!("choose {} again in the tray's Network adapter menu", a.name);
+            firewall_rule(&mut r, crate::firewall::ADAPTER_RULE, &hint);
         }
     }
     if let Some(addr) = mac {
@@ -374,6 +347,54 @@ fn output_section(r: &mut String, tray: Option<&RuntimeStatus>) {
         }
     }
     list_details(r, &settings);
+}
+
+fn adapter_line(r: &mut String, chosen: Option<&crate::adapters::AdapterChoice>) {
+    let Some(c) = chosen else {
+        let _ = writeln!(r, "  network adapter: all adapters");
+        return;
+    };
+    #[cfg(windows)]
+    let found = crate::adapters::list()
+        .map(|l| crate::adapters::plan(chosen, &l).describe())
+        .unwrap_or_else(|e| format!("{} (could not list adapters: {e})", c.name));
+    #[cfg(not(windows))]
+    let found = c.name.clone();
+    let _ = writeln!(r, "  network adapter: {found} [id {}]", c.id);
+}
+
+/// The rule's key lines from netsh, or what to do when it is missing.
+fn firewall_rule(r: &mut String, name: &str, missing_hint: &str) {
+    let arg = format!("name={name}");
+    match run(
+        Path::new("netsh"),
+        &["advfirewall", "firewall", "show", "rule", &arg],
+    ) {
+        Ok(o) if o.stdout.contains("Rule Name") => {
+            let _ = writeln!(r, "  firewall rule \"{name}\":");
+            for l in o.stdout.lines().filter(|l| {
+                [
+                    "Enabled",
+                    "Direction",
+                    "Profiles",
+                    "LocalPort",
+                    "RemoteIP",
+                    "InterfaceTypes",
+                    "Action",
+                ]
+                .iter()
+                .any(|k| l.trim_start().starts_with(k))
+            }) {
+                let _ = writeln!(r, "    {}", l.trim());
+            }
+        }
+        Ok(_) => {
+            let _ = writeln!(r, "  firewall: rule \"{name}\" NOT FOUND — {missing_hint}");
+        }
+        Err(e) => {
+            let _ = writeln!(r, "  firewall: could not query \"{name}\" ({e})");
+        }
+    }
 }
 
 fn list_details(r: &mut String, settings: &TraySettings) {

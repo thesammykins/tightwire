@@ -173,9 +173,14 @@ If the Mac and PC also share a direct Ethernet cable, choose it under
 streams only over that cable, to the PC's address on it: the last address
 if it is on that link, otherwise whatever `<PC name>.local` answers there.
 If the PC cannot be found that way, put its cable address in **Address
-override**. Windows usually calls a cable with no router an unidentified
-Public network, which the Tightwire firewall rule does not cover: set it
-to Private (Settings › Network › that adapter).
+override**. On the PC, choose the same cable in the tray's **Network
+adapter** menu (for example "Ethernet 5 (10.77.0.1)"). The receiver and
+pairing then listen on that adapter only, and not at all while it is
+unplugged. Windows calls a cable with no router an unidentified Public
+network, and makes it Public again after every reconnect, so choosing the
+adapter also asks once for administrator rights to add a second firewall
+rule, **Tightwire (UDP, chosen adapter)**: the same ports and program,
+from the local subnet, on that adapter, for any network type.
 
 ## Choosing the PC's output
 
@@ -305,7 +310,9 @@ dip of about a millisecond instead of seconds of extra latency.
 
 - **LAN only, by design.** There is no relay, no cloud service and no NAT
   traversal. The Windows installer's firewall rule allows UDP 4810 and 4814
-  only from the local subnet, on Private and Domain networks.
+  only from the local subnet, on Private and Domain networks. Choosing a
+  network adapter in the tray adds a rule for that adapter alone on any
+  network type (Direct cable).
 - **Audio is authenticated, not encrypted.** Pairing derives a shared key
   (X25519, confirmed by the six-digit code); every packet carries a SipHash
   tag, and replays are rejected. Anyone on your network can see the audio

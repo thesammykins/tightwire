@@ -420,7 +420,7 @@ fn pair(
         bind: cli.bind,
         timeout: Duration::from_secs(timeout),
         name: name.unwrap_or_else(pairing::host_name),
-        beacon,
+        beacon_to: beacon.then_some(std::net::Ipv4Addr::BROADCAST),
     };
     if let Some(p) = &config.pairing {
         eprintln!(

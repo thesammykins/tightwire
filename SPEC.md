@@ -662,7 +662,7 @@ Stream Deck buttons, `tightwire.exe --list-devices`, `tightwire.exe doctor`.
 
 - Tray menu: version and build (`Tightwire 0.2.1 (<commit>)`), status
   (unpaired / waiting / streaming + buffer ms), output state, Output device,
-  Exclusive mode (experimental for virtual devices), Pair… (code shown in a Yes/No dialog),
+  Exclusive mode (experimental for virtual devices), Network adapter, Pair… (code shown in a Yes/No dialog),
   Stream Deck → Mac / → PC, Start at login (HKCU Run), Open log, Forget
   pairing, Quit. Errors surface as a tray notification and a log line. Log:
   `%LOCALAPPDATA%\Tightwire\tightwire.log`, rotated at 1 MB, 3 kept; every
@@ -688,6 +688,19 @@ Stream Deck buttons, `tightwire.exe --list-devices`, `tightwire.exe doctor`.
   once a minute) and their recovery notified. One tray runs per session
   (named mutex). The
   stream→device resampling ratio is logged once per format.
+- **Network adapter** (policy in `receiver/src/adapters.rs`). "All
+  adapters" (the default) binds 0.0.0.0. A chosen adapter is saved by
+  Windows adapter GUID plus name in `tray.conf` (a unique name match is
+  accepted when the GUID is gone); the receiver binds that adapter's IPv4
+  address and pairing beacons go to its subnet broadcast from that address.
+  While it is down or has no IPv4 address the receiver does not run ("waiting
+  for <adapter>", rechecked every 5 s) and pairing is refused: never a
+  fallback to another adapter, matching the Mac's interface pin. Choosing an
+  adapter runs one elevated PowerShell (UAC) that replaces the rule
+  `Tightwire (UDP, chosen adapter)`: UDP 4810/4814, `tightwire.exe`, remote
+  LocalSubnet, `-InterfaceAlias <adapter>`, every profile, because Windows
+  resets an unidentified network (a direct cable) to Public on each
+  reconnect. "All adapters" removes it; so does the uninstaller.
 - **Handoff diagnostics.** Deck requests from the tray or CLI are logged as
   requests ("asked the Mac to send devices to this PC") with the Mac's
   answer or a timeout; an accepted request with no offer within 20 s is
@@ -700,8 +713,8 @@ Stream Deck buttons, `tightwire.exe --list-devices`, `tightwire.exe doctor`.
   `%LOCALAPPDATA%\Tightwire\status.txt`, its state and the age of the last
   authenticated packet; the saved output, whether it is present and a 1 s
   open test on that device only (exclusive/shared result; skipped while the
-  tray plays into it); all endpoints with ids; UDP 4810 state; the firewall
-  rule; usbip-win2 path, `usbip.exe --version` and `usbip.exe port` (command,
+  tray plays into it); all endpoints with ids; UDP 4810 state; the chosen
+  network adapter and its address; the firewall rules; usbip-win2 path, `usbip.exe --version` and `usbip.exe port` (command,
   exit code, output, parsed ports); a TCP connect to the Mac's port 3240 with
   the hint "the Mac has not allowed this PC yet" on refusal or timeout; ping;
   log path.

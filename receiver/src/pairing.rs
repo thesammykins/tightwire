@@ -505,7 +505,9 @@ pub struct PairOptions {
     pub bind: std::net::IpAddr,
     pub timeout: Duration,
     pub name: String,
-    pub beacon: bool,
+    /// Where beacons are broadcast: 255.255.255.255, or the chosen adapter's
+    /// subnet broadcast so they leave by that adapter only. None: no beacons.
+    pub beacon_to: Option<std::net::Ipv4Addr>,
 }
 
 /// Runs pairing mode: beacons once per second, answers one Mac, and asks
@@ -521,13 +523,19 @@ pub fn run_pairing(
     sock.set_read_timeout(Some(Duration::from_millis(100)))
         .map_err(|e| e.to_string())?;
     let port = sock.local_addr().map_err(|e| e.to_string())?.port();
-    let beacon_sock = if opts.beacon {
-        let b = UdpSocket::bind((std::net::Ipv4Addr::UNSPECIFIED, 0)).map_err(|e| e.to_string())?;
-        b.set_broadcast(true).map_err(|e| e.to_string())?;
-        Some(b)
-    } else {
-        None
+    // Sent from the bound address, so a chosen adapter's beacons leave by it.
+    let beacon_from = match opts.bind {
+        std::net::IpAddr::V4(v4) => v4,
+        std::net::IpAddr::V6(_) => std::net::Ipv4Addr::UNSPECIFIED,
     };
+    let beacon_sock = opts
+        .beacon_to
+        .map(|to| -> Result<_, String> {
+            let b = UdpSocket::bind((beacon_from, 0)).map_err(|e| e.to_string())?;
+            b.set_broadcast(true).map_err(|e| e.to_string())?;
+            Ok((b, to))
+        })
+        .transpose()?;
     let beacon = protocol::encode_beacon(&protocol::Beacon {
         port,
         receiver_id: config.self_id,
@@ -536,10 +544,9 @@ pub fn run_pairing(
     crate::twlog!(
         "pairing mode on UDP {port} for {} s{}",
         opts.timeout.as_secs(),
-        if opts.beacon {
-            ", announcing on the LAN"
-        } else {
-            ""
+        match opts.beacon_to {
+            Some(to) => format!(", announcing to {to}"),
+            None => String::new(),
         }
     );
 
@@ -570,13 +577,10 @@ pub fn run_pairing(
             }
             return Err("timed out".into());
         }
-        if let (Some(b), None) = (&beacon_sock, linger_until)
+        if let (Some((b, to)), None) = (&beacon_sock, linger_until)
             && now >= next_beacon
         {
-            let _ = b.send_to(
-                &beacon,
-                (std::net::Ipv4Addr::BROADCAST, protocol::BEACON_PORT),
-            );
+            let _ = b.send_to(&beacon, (*to, protocol::BEACON_PORT));
             next_beacon = now + Duration::from_secs(1);
         }
         if now >= next_resend {

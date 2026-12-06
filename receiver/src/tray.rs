@@ -8,6 +8,11 @@
 //! cross-linked for windows-gnu on macOS; never run. The output-selection
 //! policy it follows lives in `outsel` and is unit-tested on any OS.
 //!
+//! Network rule: with an adapter chosen (`adapters`), the receiver and
+//! pairing listen on that adapter's address only, and not at all while it is
+//! down; choosing one also asks, through UAC, for the firewall rule in
+//! `firewall`.
+//!
 //! Output rule: the tray opens only the endpoint the user picked (by
 //! endpoint id). With no pick, or while the pick is absent, the receiver
 //! still runs (pairing, liveness, handoff) but opens no output and discards
@@ -40,6 +45,8 @@ use windows::Win32::UI::Shell::{
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, PCWSTR, w};
 
+use crate::adapters::{self, Adapter, AdapterChoice, Listen};
+use crate::firewall;
 use crate::net::KeySource;
 use crate::outsel::{self, Endpoint, Plan, TraySettings};
 use crate::pairing::{self, ConfigFile, PairEvent, PairOptions};
@@ -62,8 +69,11 @@ const ID_OPEN_LOG: usize = 6;
 const ID_FORGET: usize = 7;
 const ID_QUIT: usize = 8;
 const ID_EXCLUSIVE: usize = 9;
+const ID_ADAPTER_ALL: usize = 10;
 const ID_DEVICE_BASE: usize = 100;
 const MAX_DEVICES: usize = 50;
+const ID_ADAPTER_BASE: usize = 300;
+const MAX_ADAPTERS: usize = 30;
 
 /// How often a missing or failed output is looked for again.
 const WAITING_RECHECK: Duration = Duration::from_secs(5);
@@ -121,6 +131,10 @@ struct App {
     settings_path: Option<PathBuf>,
     settings: TraySettings,
     endpoints: Vec<Endpoint>,
+    adapters: Vec<Adapter>,
+    /// Where the receiver listens (or waits to), from the adapter choice.
+    listen: Listen,
+    next_adapter_check: Instant,
     /// What the running receiver was started with.
     plan: Plan,
     /// The chosen endpoint is present but could not be opened.
@@ -214,7 +228,9 @@ fn state_color(state: &str) -> (u8, u8, u8) {
         "stopped" => (220, 60, 50),
         "streaming" => (40, 190, 90),
         "searching" => (230, 180, 40),
-        "choose an output" | "waiting for output" | "output failed" => (235, 120, 40),
+        "choose an output" | "waiting for output" | "output failed" | "waiting for network" => {
+            (235, 120, 40)
+        }
         _ => (140, 140, 150),
     }
 }
@@ -292,6 +308,13 @@ fn refresh_endpoints(app: &mut App) {
     }
 }
 
+fn refresh_adapters(app: &mut App) {
+    match adapters::list() {
+        Ok(l) => app.adapters = l,
+        Err(e) => twlog!("could not list network adapters: {e}"),
+    }
+}
+
 fn log_endpoints(app: &App) {
     twlog!("active output endpoints ({}):", app.endpoints.len());
     for e in &app.endpoints {
@@ -325,6 +348,7 @@ fn start_with(
     backend: service::Backend,
     device_id: Option<String>,
     exclusive: bool,
+    bind: std::net::Ipv4Addr,
 ) -> Result<Receiver, String> {
     let path = pairing::default_config_path().ok_or("cannot find %APPDATA%")?;
     Receiver::start(service::Options {
@@ -334,7 +358,7 @@ fn start_with(
         shared: !exclusive,
         period: None,
         port: protocol::DEFAULT_PORT,
-        bind: std::net::Ipv4Addr::UNSPECIFIED.into(),
+        bind: bind.into(),
         allow: None,
         target_ms: None,
         max_ms: None,
@@ -374,6 +398,25 @@ fn apply_output(app: &mut App) {
         plan = outsel::plan(&app.settings, &app.endpoints);
     }
     stop_receiver(app);
+    let listen = adapters::plan(app.settings.adapter.as_ref(), &app.adapters);
+    if listen != app.listen {
+        twlog!("network: listening on {}", listen.describe());
+    }
+    let Some(bind) = listen.bind_ip() else {
+        if let (Listen::Waiting { name }, false) = (&listen, listen == app.listen) {
+            balloon(
+                app.hwnd,
+                "Tightwire",
+                &format!("Waiting for {name}. Tightwire listens on that adapter only."),
+                NIIF_WARNING,
+            );
+        }
+        app.listen = listen;
+        app.plan = plan;
+        app.retry_at = None;
+        return;
+    };
+    app.listen = listen;
     // A retry of the same failing open is logged (rate-limited), not
     // notified again.
     let was_failing = app.output_error.take().is_some() && app.plan == plan;
@@ -390,11 +433,11 @@ fn apply_output(app: &mut App) {
             ..
         } => {
             twlog!(
-                "starting receiver on UDP {} → output \"{name}\" ({} requested)",
+                "starting receiver on UDP {bind}:{} → output \"{name}\" ({} requested)",
                 protocol::DEFAULT_PORT,
                 if *exclusive { "exclusive" } else { "shared" }
             );
-            match start_with(service::Backend::Wasapi, Some(id.clone()), *exclusive) {
+            match start_with(service::Backend::Wasapi, Some(id.clone()), *exclusive, bind) {
                 Ok(r) => {
                     if app.failed_attempts > 0 {
                         post(Notice::Info(format!(
@@ -428,13 +471,13 @@ fn apply_output(app: &mut App) {
                     app.output_error = Some(msg.clone());
                     app.next_output_check = Instant::now() + FAILED_RECHECK;
                     // Keep pairing and handoff alive without audio.
-                    start_with(service::Backend::Discard { reason: msg }, None, false)
+                    start_with(service::Backend::Discard { reason: msg }, None, false, bind)
                 }
             }
         }
         Plan::Waiting { name } => {
             twlog!(
-                "starting receiver on UDP {} without output: waiting for \"{name}\" (rechecked every {} s)",
+                "starting receiver on UDP {bind}:{} without output: waiting for \"{name}\" (rechecked every {} s)",
                 protocol::DEFAULT_PORT,
                 WAITING_RECHECK.as_secs()
             );
@@ -453,11 +496,12 @@ fn apply_output(app: &mut App) {
                 },
                 None,
                 false,
+                bind,
             )
         }
         Plan::ChooseOutput => {
             twlog!(
-                "starting receiver on UDP {} without output: no output chosen (the system default is never used)",
+                "starting receiver on UDP {bind}:{} without output: no output chosen (the system default is never used)",
                 protocol::DEFAULT_PORT
             );
             if !app.choose_notified {
@@ -475,6 +519,7 @@ fn apply_output(app: &mut App) {
                 },
                 None,
                 false,
+                bind,
             )
         }
     };
@@ -563,6 +608,13 @@ fn start_pairing(app: &mut App) {
     if app.pairing_busy {
         return;
     }
+    let (Some(bind), Some(beacon_to)) = (app.listen.bind_ip(), app.listen.beacon_to()) else {
+        post(Notice::Error(format!(
+            "Cannot pair: Tightwire listens on {}",
+            app.listen.describe()
+        )));
+        return;
+    };
     app.pairing_busy = true;
     twlog!(
         "pairing started from the tray (UDP {})",
@@ -574,17 +626,17 @@ fn start_pairing(app: &mut App) {
         "Open Tightwire on the Mac and pick this PC under Pair a receiver.",
         NIIF_INFO,
     );
-    std::thread::spawn(|| {
+    std::thread::spawn(move || {
         let result = (|| -> Result<String, String> {
             let path = pairing::default_config_path().ok_or("cannot find %APPDATA%")?;
             let mut config = ConfigFile::load(&path)?;
             let (tx, rx) = std::sync::mpsc::channel();
             let opts = PairOptions {
                 port: protocol::PAIR_PORT,
-                bind: std::net::Ipv4Addr::UNSPECIFIED.into(),
+                bind: bind.into(),
                 timeout: Duration::from_secs(120),
                 name: pairing::host_name(),
-                beacon: true,
+                beacon_to: Some(beacon_to),
             };
             let record = pairing::run_pairing(&opts, &config, rx, |ev| {
                 if let PairEvent::ShowCode { code, peer_name } = ev {
@@ -606,6 +658,55 @@ fn start_pairing(app: &mut App) {
             Err(e) => post(Notice::Error(format!("Pairing failed: {e}"))),
         }
         post(Notice::Repaired);
+    });
+}
+
+fn choose_adapter(app: &mut App, adapter: Option<Adapter>) {
+    let choice = adapter.as_ref().map(AdapterChoice::of);
+    if choice == app.settings.adapter {
+        return;
+    }
+    twlog!(
+        "network adapter chosen: {}",
+        adapter.as_ref().map_or("all adapters".into(), |a| format!(
+            "{} (id {})",
+            a.menu_label(),
+            a.id
+        ))
+    );
+    app.settings.adapter = choice;
+    save_settings(app);
+    apply_output(app);
+    update_firewall(adapter.map(|a| a.name));
+}
+
+/// Adds (or, for None, removes) the adapter's firewall rule through one
+/// UAC prompt, on a worker thread: the prompt blocks until answered.
+fn update_firewall(alias: Option<String>) {
+    std::thread::spawn(move || {
+        let result = std::env::current_exe()
+            .map_err(|e| format!("cannot find tightwire.exe: {e}"))
+            .and_then(|exe| {
+                twlog!(
+                    "firewall: asking for administrator rights to {} rule \"{}\"",
+                    if alias.is_some() { "set" } else { "remove" },
+                    firewall::ADAPTER_RULE
+                );
+                firewall::run_elevated(&firewall::adapter_rule_script(&exe, alias.as_deref()))
+            });
+        match (result, alias) {
+            (Ok(()), Some(a)) => post(Notice::Info(format!(
+                "Firewall: Tightwire is allowed on {a} on any network type"
+            ))),
+            (Ok(()), None) => twlog!("firewall: removed \"{}\"", firewall::ADAPTER_RULE),
+            (Err(e), Some(a)) => post(Notice::Error(format!(
+                "Firewall not updated ({e}). Audio on {a} is blocked while Windows calls it a public network. Choose the adapter again to retry."
+            ))),
+            (Err(e), None) => post(Notice::Error(format!(
+                "Could not remove the firewall rule \"{}\" ({e})",
+                firewall::ADAPTER_RULE
+            ))),
+        }
     });
 }
 
@@ -670,6 +771,9 @@ fn paired_name() -> Option<String> {
 /// Combined state for icon, tooltip and log: output problems first, then
 /// the network phase.
 fn tray_state(app: &App) -> &'static str {
+    if matches!(app.listen, Listen::Waiting { .. }) {
+        return "waiting for network";
+    }
     let Some(r) = &app.receiver else {
         return "stopped";
     };
@@ -698,12 +802,17 @@ fn status_text(app: &App, paired: Option<&str>) -> String {
                 / 1000.0
         ),
         "searching" => format!("Waiting for {peer}"),
+        "waiting for network" => match &app.listen {
+            Listen::Waiting { name } => format!("Waiting for {name} (not connected)"),
+            _ => String::new(),
+        },
         _ => outsel::plan_status(&app.plan),
     }
 }
 
 fn show_menu(app: &mut App) {
     refresh_endpoints(app);
+    refresh_adapters(app);
     let paired = paired_name();
     let status = status_text(app, paired.as_deref());
     let output_line = match (&app.plan, &app.output_error) {
@@ -771,6 +880,34 @@ fn show_menu(app: &mut App) {
             ID_EXCLUSIVE,
             w!("Exclusive mode (experimental for virtual devices)"),
         );
+        if let Ok(sub) = CreatePopupMenu() {
+            let chosen = app.settings.adapter.as_ref();
+            let check = |on: bool| if on { MF_CHECKED } else { MF_UNCHECKED };
+            let _ = AppendMenuW(
+                sub,
+                MF_STRING | check(chosen.is_none()),
+                ID_ADAPTER_ALL,
+                w!("All adapters"),
+            );
+            if let Listen::Waiting { name } = &app.listen {
+                let _ = AppendMenuW(
+                    sub,
+                    MF_STRING | MF_GRAYED | MF_CHECKED,
+                    ID_STATUS,
+                    &HSTRING::from(format!("{} (not connected)", name.replace('&', "&&"))),
+                );
+            }
+            for (i, a) in app.adapters.iter().enumerate().take(MAX_ADAPTERS) {
+                let on = matches!(&app.listen, Listen::On(l) if l.id == a.id);
+                let _ = AppendMenuW(
+                    sub,
+                    MF_STRING | check(on),
+                    ID_ADAPTER_BASE + i,
+                    &HSTRING::from(a.menu_label().replace('&', "&&")),
+                );
+            }
+            let _ = AppendMenuW(menu, MF_POPUP, sub.0 as usize, w!("Network adapter"));
+        }
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
         let pair_label = if paired.is_some() {
             "Pair again…"
@@ -872,6 +1009,12 @@ fn command(app: &mut App, id: usize) {
                 apply_output(app);
             }
         }
+        ID_ADAPTER_ALL => choose_adapter(app, None),
+        n if (ID_ADAPTER_BASE..ID_ADAPTER_BASE + MAX_ADAPTERS).contains(&n) => {
+            if let Some(a) = app.adapters.get(n - ID_ADAPTER_BASE).cloned() {
+                choose_adapter(app, Some(a));
+            }
+        }
         n if (ID_DEVICE_BASE..ID_DEVICE_BASE + MAX_DEVICES).contains(&n) => {
             if let Some(e) = app.endpoints.get(n - ID_DEVICE_BASE).cloned() {
                 twlog!(
@@ -952,6 +1095,16 @@ fn tick(app: &mut App) {
             apply_output(app);
         } else {
             app.next_output_check = now + WAITING_RECHECK;
+        }
+    }
+
+    // A chosen adapter can lose or change its address (cable unplugged):
+    // rebind, or wait, when it does.
+    if app.settings.adapter.is_some() && now >= app.next_adapter_check {
+        app.next_adapter_check = now + WAITING_RECHECK;
+        refresh_adapters(app);
+        if adapters::plan(app.settings.adapter.as_ref(), &app.adapters) != app.listen {
+            apply_output(app);
         }
     }
 
@@ -1201,6 +1354,16 @@ pub fn run() {
             .as_ref()
             .map_or("none".into(), |o| format!("\"{}\" (id {})", o.name, o.id))
     );
+    twlog!(
+        "saved network adapter: {}",
+        settings
+            .adapter
+            .as_ref()
+            .map_or("none (all adapters)".into(), |a| format!(
+                "\"{}\" (id {})",
+                a.name, a.id
+            ))
+    );
 
     // SAFETY: standard window-class registration and message loop on this thread.
     unsafe {
@@ -1256,6 +1419,9 @@ pub fn run() {
             settings_path,
             settings,
             endpoints: vec![],
+            adapters: vec![],
+            listen: Listen::Any,
+            next_adapter_check: Instant::now(),
             plan: Plan::ChooseOutput,
             output_error: None,
             failed_attempts: 0,
@@ -1275,6 +1441,7 @@ pub fn run() {
             icon,
         };
         refresh_endpoints(&mut app);
+        refresh_adapters(&mut app);
         log_endpoints(&app);
         apply_output(&mut app);
         if paired_name().is_none() {

@@ -116,7 +116,7 @@ default (off) or was saved by the tray toggle or its watchdog.
   macOS); on Windows the root key is DPAPI-encrypted (`root_key_dpapi`, user
   scope) and a 0.1.x plain `root_key` is rewritten encrypted on the next
   save. Next to it: `tray.conf` (output endpoint id and name, per-device
-  exclusive mode) and `tuning.conf` (buffer floor/cap set from the Mac);
+  exclusive mode, network adapter GUID and name) and `tuning.conf` (buffer floor/cap set from the Mac);
   `%LOCALAPPDATA%\Tightwire\status.txt` (written every 5 s for `doctor`)
   and `tightwire.log` (a `stats:` line every 10 s while audio flows).
 - Mac log: a `[stats]` line every 10 s while streaming (buffer, target,

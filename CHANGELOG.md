@@ -14,6 +14,13 @@ a version is a point in the source history, and you build it yourself.
   the PC's address on that link (stored address, else `<name>.local`) and
   never falls back to another route. CLI: `--interface NAME` and
   `--list-interfaces`.
+- PC: the tray's **Network adapter** menu does the same on Windows. The
+  receiver and pairing listen on the chosen adapter only, pairing beacons
+  leave by it, and choosing it adds a firewall rule for that adapter on any
+  network type (one UAC prompt). Before, a direct cable went silent after
+  every PC reboot because Windows reset it to Public and the installer's
+  rule covers only Private and Domain. `doctor` shows the adapter and both
+  rules.
 
 ### Fixed
 

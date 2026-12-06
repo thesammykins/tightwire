@@ -12,6 +12,8 @@ use std::fs;
 use std::io::Write;
 use std::path::Path;
 
+use crate::adapters::AdapterChoice;
+
 /// One active render endpoint as Windows reports it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Endpoint {
@@ -34,6 +36,8 @@ pub struct TraySettings {
     pub output: Option<OutputChoice>,
     /// Exclusive-mode preference per endpoint id; missing = off.
     pub exclusive: BTreeMap<String, bool>,
+    /// The only network adapter to listen on; None = all (`adapters.rs`).
+    pub adapter: Option<AdapterChoice>,
 }
 
 /// Exclusive mode is strictly opt-in (0.2.1), for every endpoint. 0.2.0
@@ -52,6 +56,7 @@ impl TraySettings {
         let mut s = Self::default();
         let mut warnings = vec![];
         let (mut id, mut name, mut legacy) = (None, None, None);
+        let (mut adapter_id, mut adapter_name) = (None, None);
         for (n, line) in text.lines().enumerate() {
             let line = line.trim();
             if line.is_empty() || line.starts_with('#') {
@@ -67,6 +72,8 @@ impl TraySettings {
                 "output_name" => name = Some(v.to_owned()),
                 // 0.1.0 stored only the friendly name.
                 "device" => legacy = Some(v.to_owned()),
+                "adapter_id" => adapter_id = Some(v.to_owned()),
+                "adapter_name" => adapter_name = Some(v.to_owned()),
                 _ => match k.strip_prefix("exclusive.") {
                     Some(dev) if !dev.is_empty() => match v {
                         "on" => {
@@ -86,6 +93,12 @@ impl TraySettings {
         if !id.is_empty() || !name.is_empty() {
             s.output = Some(OutputChoice { id, name });
         }
+        match (adapter_id, adapter_name) {
+            (Some(id), Some(name)) => s.adapter = Some(AdapterChoice { id, name }),
+            (None, None) => {}
+            _ => warnings
+                .push("adapter_id and adapter_name go together; listening on all adapters".into()),
+        }
         (s, warnings)
     }
 
@@ -96,6 +109,10 @@ impl TraySettings {
         if let Some(o) = &self.output {
             t += &format!("output_id = {}\n", one_line(&o.id));
             t += &format!("output_name = {}\n", one_line(&o.name));
+        }
+        if let Some(a) = &self.adapter {
+            t += &format!("adapter_id = {}\n", one_line(&a.id));
+            t += &format!("adapter_name = {}\n", one_line(&a.name));
         }
         for (id, on) in &self.exclusive {
             t += &format!(
@@ -507,6 +524,7 @@ mod tests {
                 name: "Games (Elgato Virtual Audio)".into(),
             }),
             exclusive: [("{old}".to_string(), false)].into(),
+            adapter: None,
         };
         assert_eq!(
             plan(&s, &sample_pc()),
