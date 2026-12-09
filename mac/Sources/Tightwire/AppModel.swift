@@ -170,6 +170,8 @@ final class AppModel {
         AppLog.shared.write("handoff", $0)
     }
     private let longcableQueue = DispatchQueue(label: "tightwire.longcable")
+    /// Written from `tick`, which only a live model runs.
+    @ObservationIgnored private let statusFile = StatusFile()
 
     init(live: Bool = true) {
         self.live = live
@@ -241,6 +243,23 @@ final class AppModel {
         case .streaming: pcNotPlaying ? "Streaming to \(peerName) — PC is not playing" : "Streaming to \(peerName)"
         case .error(let m): "Stopped: \(m)"
         }
+    }
+
+    /// What `status.json` says (StatusFile); mirrors `menuIcon` and `statusLine`.
+    var currentStatus: TightwireStatus {
+        let state: TightwireStatus.State
+        if case .confirm = flow {
+            state = .code
+        } else {
+            switch phase {
+            case .unpaired: state = .unpaired
+            case .idle: state = .idle
+            case .searching: state = .searching
+            case .streaming: state = pcNotPlaying ? .warning : .streaming
+            case .error: state = .error
+            }
+        }
+        return TightwireStatus(state: state, line: statusLine, peer: pairing?.peerName ?? "")
     }
 
     var menuIcon: MenuIcon.State {
@@ -329,6 +348,16 @@ final class AppModel {
 
     func toggle() {
         if session != nil { stop(reason: "stopped by the user") } else { start() }
+    }
+
+    /// tightwire://stream/start | stop | toggle.
+    func streamRequest(_ action: URLTrigger.StreamAction) {
+        log("stream", "\(action.rawValue) requested by URL")
+        switch action {
+        case .start: if session == nil { start() }
+        case .stop: stop(reason: "stopped by URL")
+        case .toggle: toggle()
+        }
     }
 
     func start() {
@@ -431,6 +460,7 @@ final class AppModel {
     }
 
     private func tick() {
+        statusFile.publish(currentStatus)
         guard let s = session else { return }
         let st = s.status
         // Observation invalidates every view that read a property each time
@@ -759,19 +789,20 @@ final class AppModel {
         handoff.request(t, source: source)
     }
 
-    /// tightwire://deck/pc | mac | toggle. Off until the owner allows it.
+    /// tightwire://deck/… and tightwire://stream/…. Off until the owner allows it.
     func handleURL(_ url: URL) {
         var decision = URLTrigger.decide(url, allowed: allowURLTriggers, alreadyAsked: urlTriggersAsked || !live)
         if case .ask(let t) = decision {
             urlTriggersAsked = true
             allowURLTriggers = Self.askURLTriggers(url)
-            log("handoff", "owner \(allowURLTriggers ? "allowed" : "did not allow") tightwire:// URL triggers")
+            log("app", "owner \(allowURLTriggers ? "allowed" : "did not allow") tightwire:// URL triggers")
             decision = allowURLTriggers ? .act(t) : .ignore("the owner did not allow URL triggers")
         }
         switch decision {
-        case .act(let t): handoffRequest(t, source: "URL")
+        case .act(.deck(let t)): handoffRequest(t, source: "URL")
+        case .act(.stream(let a)): streamRequest(a)
         case .ignore(let why):
-            log("handoff", "ignored \(url.absoluteString): \(why)")
+            log("app", "ignored \(url.absoluteString): \(why)")
         case .ask: break
         }
     }
@@ -1024,6 +1055,7 @@ final class AppModel {
         handoff?.shutdown()
         handoff = nil
         stop(reason: "app quit")
+        statusFile.publish(TightwireStatus(state: .stopped, line: "Not running", peer: pairing?.peerName ?? ""))
     }
 }
 
@@ -1033,7 +1065,7 @@ extension AppModel {
         NSApp.activate(ignoringOtherApps: true)
         let a = NSAlert()
         a.messageText = "Allow Stream Deck URL buttons?"
-        a.informativeText = "Something opened \(url.absoluteString). URL buttons let any app or web page move your handoff devices between the Mac and the PC. You can change this later in Tightwire › Stream Deck."
+        a.informativeText = "Something opened \(url.absoluteString). URL buttons let any app or web page start or stop streaming and move your handoff devices between the Mac and the PC. You can change this later in Tightwire › Stream Deck."
         a.addButton(withTitle: "Allow")
         a.addButton(withTitle: "Don’t Allow")
         return a.runModal() == .alertFirstButtonReturn

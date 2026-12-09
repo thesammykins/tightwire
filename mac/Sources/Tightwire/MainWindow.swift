@@ -633,6 +633,13 @@ private struct PairingSection: View {
 private struct HandoffPane: View {
     @Bindable var model: AppModel
 
+    static let urlButtons: [(label: String, url: String)] = [
+        ("Send to PC", "tightwire://deck/pc"),
+        ("Back to Mac", "tightwire://deck/mac"),
+        ("Toggle", "tightwire://deck/toggle"),
+        ("Start/stop streaming", "tightwire://stream/toggle"),
+    ]
+
     var body: some View {
         Form {
             Section {
@@ -735,14 +742,14 @@ private struct HandoffPane: View {
                 }
 
                 Section {
-                    Toggle("Allow URL buttons (tightwire://deck/…)", isOn: $model.allowURLTriggers)
-                    ForEach(["pc", "mac", "toggle"], id: \.self) { action in
-                        LabeledContent(action == "pc" ? "Send to PC" : action == "mac" ? "Back to Mac" : "Toggle") {
+                    Toggle("Allow URL buttons (tightwire://…)", isOn: $model.allowURLTriggers)
+                    ForEach(Self.urlButtons, id: \.url) { button in
+                        LabeledContent(button.label) {
                             HStack(spacing: 6) {
-                                Text("tightwire://deck/\(action)").font(.callout.monospaced()).textSelection(.enabled)
+                                Text(button.url).font(.callout.monospaced()).textSelection(.enabled)
                                 Button {
                                     NSPasteboard.general.clearContents()
-                                    NSPasteboard.general.setString("tightwire://deck/\(action)", forType: .string)
+                                    NSPasteboard.general.setString(button.url, forType: .string)
                                 } label: {
                                     Image(systemName: "doc.on.doc")
                                 }

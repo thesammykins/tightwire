@@ -585,9 +585,9 @@ and get "update Tightwire on the Mac"). A request id is honoured once per
 receiver run: a retransmission is answered from the 32-entry ack cache; a
 repeat of an id no longer cached is refused as a replay. BUSIDs must match
 `^[0-9]+-[0-9]+(\.[0-9]+)*$`. On the Mac, unauthenticated packets on 4813
-are logged at most every 5 s with a count. `tightwire://deck/…` URLs act
-only after the owner allowed them (asked once on the first URL; Stream Deck
-pane toggle; default off).
+are logged at most every 5 s with a count. `tightwire://deck/…` and
+`tightwire://stream/…` URLs act only after the owner allowed them (asked once
+on the first URL of either kind; Stream Deck pane toggle; default off).
 
 **Longcable allow-list (0.2.0).** A range that merely contains the PC
 (subnet, tailnet, `any`) does not count as permission: the sequencer lists
@@ -598,7 +598,18 @@ The Stream Deck pane flags wider entries and offers "Allow Only <PC>"
 
 **Triggers.** Mac: `tightwire://deck/pc`, `tightwire://deck/mac`,
 `tightwire://deck/toggle` (URL scheme, for a Stream Deck "Open URL" button) and
-the same three actions in the menu. Windows: `tightwire-recv deck mac|pc|toggle`
+the same three actions in the menu. `tightwire://stream/start`, `/stop` and
+`/toggle` start and stop streaming, under the same consent.
+
+**Status file.** The Mac app writes
+`~/Library/Application Support/Tightwire/status.json` atomically whenever its
+state changes, for local readers such as a Stream Deck plugin:
+`{"version":1,"state":…,"line":…,"peer":…,"pid":…,"updatedAt":…}` with
+`state` one of `unpaired`, `idle`, `searching`, `streaming`, `warning` (the PC
+is not playing), `error`, `code` (pairing code on screen) or `stopped` (written
+on a clean quit). `line` is the menu's status line and `updatedAt` is ISO 8601.
+After a crash the file keeps its last state, so a reader also checks that `pid`
+is alive. It holds no keys or addresses. Windows: `tightwire-recv deck mac|pc|toggle`
 sends a deck request to the stored Mac address (port 4813) with the stored
 pairing key and prints the Mac's answer; it needs no IPC with a running
 receiver.

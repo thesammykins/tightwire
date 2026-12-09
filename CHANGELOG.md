@@ -9,6 +9,13 @@ a version is a point in the source history, and you build it yourself.
 
 ### Added
 
+- Mac: `tightwire://stream/start`, `/stop` and `/toggle` URLs start and stop
+  streaming from a Stream Deck button, behind the same one-time consent as
+  the `tightwire://deck/…` URLs. The Stream Deck pane lists the toggle URL.
+- Mac: `~/Library/Application Support/Tightwire/status.json` reports the
+  app's state (streaming, searching, idle, error and so on) whenever it
+  changes, so a Stream Deck plugin or script can show it (SPEC §9).
+
 - Mac: **Receiver › Network** pins the stream to one interface, for a PC
   reachable over both the LAN and a direct cable. Tightwire then streams to
   the PC's address on that link (stored address, else `<name>.local`) and
